@@ -1,0 +1,101 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tomato-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-tomato}
+      POSTGRES_USER: ${POSTGRES_USER:-tomato}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tomato_local_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - tomato_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tomato} -d ${POSTGRES_DB:-tomato}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: tomato-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - tomato_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: tomato-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-default}
+      SERVER_PORT: 8080
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-tomato}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-tomato}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-tomato_local_dev_password}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      JWT_SECRET: ${JWT_SECRET:-change-this-to-a-long-random-secret-key-at-least-32-bytes}
+      JWT_EXPIRATION_MS: ${JWT_EXPIRATION_MS:-86400000}
+      ADMIN_BOOTSTRAP_ENABLED: ${ADMIN_BOOTSTRAP_ENABLED:-false}
+      ADMIN_BOOTSTRAP_EMAIL: ${ADMIN_BOOTSTRAP_EMAIL:-admin@tomato.local}
+      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
+      ADMIN_BOOTSTRAP_FULL_NAME: ${ADMIN_BOOTSTRAP_FULL_NAME:-Tomato Admin}
+      TOMATO_SEED_ENABLED: ${TOMATO_SEED_ENABLED:-true}
+      SEED_DEMO_OWNER_PASSWORD: ${SEED_DEMO_OWNER_PASSWORD:-demo_restaurant_local_password}
+      ORDER_REQUIRE_PAYMENT_BEFORE_ACCEPT: ${ORDER_REQUIRE_PAYMENT_BEFORE_ACCEPT:-true}
+      ORDER_IDEMPOTENCY_TTL_HOURS: ${ORDER_IDEMPOTENCY_TTL_HOURS:-24}
+      RIDER_MAX_CAPACITY_DEFAULT: ${RIDER_MAX_CAPACITY_DEFAULT:-2}
+      RIDER_OFFLINE_THRESHOLD_SECONDS: ${RIDER_OFFLINE_THRESHOLD_SECONDS:-60}
+      RIDER_OFFLINE_CHECK_INTERVAL_MS: ${RIDER_OFFLINE_CHECK_INTERVAL_MS:-10000}
+      DISPATCH_OFFER_TIMEOUT_SECONDS: ${DISPATCH_OFFER_TIMEOUT_SECONDS:-30}
+      DISPATCH_INITIAL_RADIUS_KM: ${DISPATCH_INITIAL_RADIUS_KM:-5.0}
+      DISPATCH_RADIUS_STEP_KM: ${DISPATCH_RADIUS_STEP_KM:-5.0}
+      DISPATCH_MAX_RADIUS_KM: ${DISPATCH_MAX_RADIUS_KM:-20.0}
+      DISPATCH_GEO_CANDIDATE_LIMIT: ${DISPATCH_GEO_CANDIDATE_LIMIT:-50}
+      DISPATCH_RETRY_BACKOFF_SECONDS: ${DISPATCH_RETRY_BACKOFF_SECONDS:-10}
+      DISPATCH_MAX_RETRY_BACKOFF_SECONDS: ${DISPATCH_MAX_RETRY_BACKOFF_SECONDS:-60}
+      DISPATCH_RECOVERY_INTERVAL_MS: ${DISPATCH_RECOVERY_INTERVAL_MS:-2000}
+      DISPATCH_STREAM_POLL_INTERVAL_MS: ${DISPATCH_STREAM_POLL_INTERVAL_MS:-1000}
+      DISPATCH_STREAM_ENABLED: ${DISPATCH_STREAM_ENABLED:-true}
+      TRACKING_AVERAGE_SPEED_KMH: ${TRACKING_AVERAGE_SPEED_KMH:-25.0}
+      TRACKING_ROAD_DISTANCE_FACTOR: ${TRACKING_ROAD_DISTANCE_FACTOR:-1.3}
+      TRACKING_PICKUP_BUFFER_MINUTES: ${TRACKING_PICKUP_BUFFER_MINUTES:-3}
+      TRACKING_SSE_TIMEOUT_MS: ${TRACKING_SSE_TIMEOUT_MS:-300000}
+      TRACKING_HEARTBEAT_INTERVAL_MS: ${TRACKING_HEARTBEAT_INTERVAL_MS:-25000}
+      TRACKING_MAX_EMITTERS_PER_ORDER: ${TRACKING_MAX_EMITTERS_PER_ORDER:-50}
+      TRACKING_PUBSUB_ENABLED: ${TRACKING_PUBSUB_ENABLED:-true}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-change-this-to-a-shared-hmac-secret-in-production}
+      PAYMENT_WEBHOOK_MAX_AGE_SECONDS: ${PAYMENT_WEBHOOK_MAX_AGE_SECONDS:-300}
+      AI_PROVIDER_TYPE: ${AI_PROVIDER_TYPE:-none}
+      AI_PROVIDER_API_KEY: ${AI_PROVIDER_API_KEY:-}
+      AI_PROVIDER_BASE_URL: ${AI_PROVIDER_BASE_URL:-}
+      AI_PROVIDER_MODEL: ${AI_PROVIDER_MODEL:-}
+    ports:
+      - "${SERVER_PORT:-8081}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 25s
+    restart: unless-stopped
+
+volumes:
+  tomato_postgres_data:
+  tomato_redis_data:

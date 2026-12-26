@@ -1,0 +1,91 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: tomato-food-delivery
+
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/tomato}
+    username: ${SPRING_DATASOURCE_USERNAME:tomato}
+    password: ${SPRING_DATASOURCE_PASSWORD:tomato_local_dev_password}
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    # We use Flyway to manage schema changes safely — never let Hibernate auto-modify tables
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: true
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      timeout: 3s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+
+# Custom application settings mapped to TomatoProperties.java
+tomato:
+  jwt:
+    secret: ${JWT_SECRET:change-this-to-a-long-random-secret-key-at-least-32-bytes}
+    expiration-ms: ${JWT_EXPIRATION_MS:86400000}
+  rider:
+    max-capacity-default: ${RIDER_MAX_CAPACITY_DEFAULT:2}
+    offline-threshold-seconds: ${RIDER_OFFLINE_THRESHOLD_SECONDS:60}
+    offline-check-interval-ms: ${RIDER_OFFLINE_CHECK_INTERVAL_MS:10000}
+  dispatch:
+    offer-timeout-seconds: ${DISPATCH_OFFER_TIMEOUT_SECONDS:30}
+    initial-radius-km: ${DISPATCH_INITIAL_RADIUS_KM:5.0}
+    radius-step-km: ${DISPATCH_RADIUS_STEP_KM:5.0}
+    max-radius-km: ${DISPATCH_MAX_RADIUS_KM:20.0}
+    geo-candidate-limit: ${DISPATCH_GEO_CANDIDATE_LIMIT:50}
+    retry-backoff-seconds: ${DISPATCH_RETRY_BACKOFF_SECONDS:10}
+    max-retry-backoff-seconds: ${DISPATCH_MAX_RETRY_BACKOFF_SECONDS:60}
+    recovery-interval-ms: ${DISPATCH_RECOVERY_INTERVAL_MS:2000}
+    stream-poll-interval-ms: ${DISPATCH_STREAM_POLL_INTERVAL_MS:1000}
+    stream-enabled: ${DISPATCH_STREAM_ENABLED:true}
+  tracking:
+    average-speed-kmh: ${TRACKING_AVERAGE_SPEED_KMH:25.0}
+    road-distance-factor: ${TRACKING_ROAD_DISTANCE_FACTOR:1.3}
+    pickup-buffer-minutes: ${TRACKING_PICKUP_BUFFER_MINUTES:3}
+    sse-timeout-ms: ${TRACKING_SSE_TIMEOUT_MS:300000}
+    heartbeat-interval-ms: ${TRACKING_HEARTBEAT_INTERVAL_MS:25000}
+    max-emitters-per-order: ${TRACKING_MAX_EMITTERS_PER_ORDER:50}
+    pubsub-enabled: ${TRACKING_PUBSUB_ENABLED:true}
+  payment:
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:change-this-to-a-shared-hmac-secret-in-production}
+    webhook-max-age-seconds: ${PAYMENT_WEBHOOK_MAX_AGE_SECONDS:300}
+  ai:
+    provider-type: ${AI_PROVIDER_TYPE:none}
+    api-key: ${AI_PROVIDER_API_KEY:}
+    base-url: ${AI_PROVIDER_BASE_URL:}
+    model: ${AI_PROVIDER_MODEL:}
+  bootstrap:
+    admin:
+      enabled: ${ADMIN_BOOTSTRAP_ENABLED:false}
+      email: ${ADMIN_BOOTSTRAP_EMAIL:admin@tomato.local}
+      password: ${ADMIN_BOOTSTRAP_PASSWORD:}
+      full-name: ${ADMIN_BOOTSTRAP_FULL_NAME:Tomato Admin}
+  seed:
+    enabled: ${TOMATO_SEED_ENABLED:true}
+    demo-owner-password: ${SEED_DEMO_OWNER_PASSWORD:demo_restaurant_local_password}
+  order:
+    require-payment-before-accept: ${ORDER_REQUIRE_PAYMENT_BEFORE_ACCEPT:true}
+    idempotency-ttl-hours: ${ORDER_IDEMPOTENCY_TTL_HOURS:24}
+
