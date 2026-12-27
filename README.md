@@ -339,3 +339,11 @@ All detailed module guides are in [learning-docs/](learning-docs/):
 - `14_Interview_Preparation.md` — Pitch, FAQs, trade-offs, demo checklist
 - `15_Technical_Glossary.md` — Technical terminology glossary
 
+## Live Deployment
+
+- Frontend (Vercel): https://tomato-food-delivery-2.vercel.app
+- Backend (Render): https://tomato-food-delivery-t109.onrender.com
+- Backend Health Check: https://tomato-food-delivery-t109.onrender.com/api/health
+
+The frontend communicates with the deployed Spring Boot backend. The health-check endpoint can be used to verify backend availability.
+
