@@ -168,6 +168,7 @@ All defaults live in `src/main/resources/application.yml` and safe templates liv
 | `TRACKING_PUBSUB_ENABLED` | `true` | Enables Redis Pub/Sub tracking fan-out |
 | `PAYMENT_WEBHOOK_SECRET` | dev placeholder *(blocked in `prod`)* | HMAC-SHA256 webhook shared secret (`>= 32` bytes required in `prod`) |
 | `PAYMENT_WEBHOOK_MAX_AGE_SECONDS` | `300` | Timestamp replay window (`±300s`) |
+| `TOMATO_DEMO_PAYMENTS_ENABLED` | `false` | Optional **DEMO-only** simulated payment endpoint (`POST /api/orders/{id}/payment/demo`); keep `false` outside controlled demos |
 | `AI_PROVIDER_TYPE` | `none` | `none` (fallback) or `openai` / `openai-compatible` |
 | `AI_PROVIDER_API_KEY` | *(empty)* | Optional LLM API key |
 | `AI_PROVIDER_BASE_URL` | *(empty)* | Optional base URL (e.g. `https://api.openai.com/v1`) |
@@ -292,6 +293,7 @@ docker compose up -d postgres redis --wait
 ## Known Limitations & Future Improvements
 
 - **Payments (M6 scope):** M6 implements **signed HMAC-SHA256 payment webhooks** (`POST /api/payments/webhook`) and read-only payment status lookup (`GET /api/orders/{orderId}/payment`). **Real Razorpay / UPI / card checkout is not implemented.** With `ORDER_REQUIRE_PAYMENT_BEFORE_ACCEPT=true`, orders stay `PENDING` until a valid signed webhook marks payment `SUCCEEDED`.
+- **Optional Demo Payment Mode (`TOMATO_DEMO_PAYMENTS_ENABLED`):** Disabled (`false`) by default. When explicitly enabled for **controlled demonstrations only** (never for real commercial transactions), owning `CUSTOMER` accounts see a **Simulate Demo Payment** button on `PLACED`/`PENDING` orders (`POST /api/orders/{orderId}/payment/demo`, status check `GET /api/payments/demo-status`). Simulated payments are explicitly marked `demo_pay_<orderId>` (`DEMO` badge), charge no real money, preserve `ORDER_REQUIRE_PAYMENT_BEFORE_ACCEPT`, and never weaken or expose `PAYMENT_WEBHOOK_SECRET` / `WebhookSignatureVerifier`.
 - **ETA model:** Uses Haversine straight-line distance with a configurable road multiplier (`1.3×`) and average speed (`25 km/h`) rather than live traffic/turn-by-turn routing.
 - **AI support (M7 scope):** Uses the **deterministic grounded fallback** (`grounded-fallback`) by default (`AI_PROVIDER_TYPE=none`). External LLM integration (`OpenAiCompatibleLlmClient`) is optional, **not configured by default**, and activates only when all 4 `AI_PROVIDER_*` env vars are supplied together. Intent and prompt-injection matching are keyword/phrase rules.
 - **Delay thresholds:** `10` minutes (`PLACED`) and `20` minutes (`ACCEPTED`) are constants in `SupportService`.

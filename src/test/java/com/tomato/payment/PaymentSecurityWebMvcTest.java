@@ -12,6 +12,7 @@ import com.tomato.common.exception.UnauthorizedException;
 import com.tomato.config.SecurityConfig;
 import com.tomato.config.TomatoProperties;
 import com.tomato.order.PaymentStatus;
+import com.tomato.payment.dto.DemoPaymentResponse;
 import com.tomato.payment.dto.PaymentResponse;
 import com.tomato.payment.dto.PaymentWebhookResponse;
 import org.junit.jupiter.api.Test;
@@ -56,6 +57,7 @@ class PaymentSecurityWebMvcTest {
 
     @MockitoBean private PaymentWebhookService webhookService;
     @MockitoBean private PaymentService paymentService;
+    @MockitoBean private DemoPaymentService demoPaymentService;
 
     private String tokenFor(UUID userId, String email, UserRole role) {
         User user = new User(email, "hash", "Test User", role);
@@ -119,6 +121,56 @@ class PaymentSecurityWebMvcTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orderId").value(orderId.toString()))
                 .andExpect(jsonPath("$.orderPaymentStatus").value("SUCCEEDED"));
+    }
+
+    @Test
+    void demoPaymentEndpointsEnforceAuthRoleAndFeatureFlag() throws Exception {
+        UUID orderId = UUID.randomUUID();
+        String riderToken = tokenFor(UUID.randomUUID(), "rider@t.local", UserRole.RIDER);
+        String custToken = tokenFor(UUID.randomUUID(), "c1@t.local", UserRole.CUSTOMER);
+
+        // Demo status requires authentication
+        mockMvc.perform(get("/api/payments/demo-status"))
+                .andExpect(status().isUnauthorized());
+
+        when(demoPaymentService.isDemoPaymentsEnabled()).thenReturn(false);
+        mockMvc.perform(get("/api/payments/demo-status")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + custToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.demoPaymentsEnabled").value(false));
+
+        // Demo simulate requires authentication + CUSTOMER role
+        mockMvc.perform(post("/api/orders/{id}/payment/demo", orderId))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/orders/{id}/payment/demo", orderId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + riderToken))
+                .andExpect(status().isForbidden());
+
+        // Disabled mode returns 403
+        when(demoPaymentService.simulateDemoPayment(eq(orderId), any(TomatoUserDetails.class)))
+                .thenThrow(new ForbiddenException("Demo payment mode is disabled"));
+        mockMvc.perform(post("/api/orders/{id}/payment/demo", orderId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + custToken))
+                .andExpect(status().isForbidden());
+
+        // Enabled owner request returns explicit DEMO response
+        when(demoPaymentService.simulateDemoPayment(eq(orderId), any(TomatoUserDetails.class)))
+                .thenReturn(new DemoPaymentResponse(
+                        orderId,
+                        UUID.randomUUID(),
+                        "demo_pay_" + orderId,
+                        new java.math.BigDecimal("299.00"),
+                        "INR",
+                        PaymentStatus.SUCCEEDED,
+                        true,
+                        false,
+                        "DEMO payment simulated successfully. No real money was charged."));
+        mockMvc.perform(post("/api/orders/{id}/payment/demo", orderId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + custToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.demoPayment").value(true))
+                .andExpect(jsonPath("$.paymentStatus").value("SUCCEEDED"));
     }
 
     @TestConfiguration

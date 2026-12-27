@@ -71,6 +71,7 @@ tomato:
   payment:
     webhook-secret: ${PAYMENT_WEBHOOK_SECRET:change-this-to-a-shared-hmac-secret-in-production}
     webhook-max-age-seconds: ${PAYMENT_WEBHOOK_MAX_AGE_SECONDS:300}
+    demo-enabled: ${TOMATO_DEMO_PAYMENTS_ENABLED:false}
   ai:
     provider-type: ${AI_PROVIDER_TYPE:none}
     api-key: ${AI_PROVIDER_API_KEY:}

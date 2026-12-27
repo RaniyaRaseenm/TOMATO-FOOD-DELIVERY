@@ -182,6 +182,24 @@ export interface PaymentResponse {
   payments: PaymentRecordDto[];
 }
 
+/** Exact mirror of com.tomato.payment.dto.DemoPaymentStatusResponse */
+export interface DemoPaymentStatusResponse {
+  demoPaymentsEnabled: boolean;
+}
+
+/** Exact mirror of com.tomato.payment.dto.DemoPaymentResponse */
+export interface DemoPaymentResponse {
+  orderId: string;
+  paymentId: string;
+  providerPaymentId: string;
+  amount: number;
+  currency: string;
+  paymentStatus: PaymentStatus;
+  demoPayment: boolean;
+  duplicate: boolean;
+  message: string;
+}
+
 /** Exact mirror of com.tomato.tracking.dto.RiderLocationDto */
 export interface RiderLocationDto {
   latitude: number;

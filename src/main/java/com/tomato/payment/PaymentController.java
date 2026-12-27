@@ -2,6 +2,8 @@ package com.tomato.payment;
 
 import com.tomato.auth.SecurityUtils;
 import com.tomato.auth.TomatoUserDetails;
+import com.tomato.payment.dto.DemoPaymentResponse;
+import com.tomato.payment.dto.DemoPaymentStatusResponse;
 import com.tomato.payment.dto.PaymentResponse;
 import com.tomato.payment.dto.PaymentWebhookResponse;
 import org.springframework.http.MediaType;
@@ -27,10 +29,15 @@ public class PaymentController {
 
     private final PaymentWebhookService webhookService;
     private final PaymentService paymentService;
+    private final DemoPaymentService demoPaymentService;
 
-    public PaymentController(PaymentWebhookService webhookService, PaymentService paymentService) {
+    public PaymentController(
+            PaymentWebhookService webhookService,
+            PaymentService paymentService,
+            DemoPaymentService demoPaymentService) {
         this.webhookService = webhookService;
         this.paymentService = paymentService;
+        this.demoPaymentService = demoPaymentService;
     }
 
     /**
@@ -54,6 +61,26 @@ public class PaymentController {
     public PaymentResponse getOrderPayment(@PathVariable UUID orderId) {
         TomatoUserDetails caller = SecurityUtils.getCurrentUser();
         return paymentService.getOrderPayment(orderId, caller);
+    }
+
+    /**
+     * Returns whether opt-in demo payment simulation mode is enabled on the server.
+     * Never exposes any secrets or credentials.
+     */
+    @GetMapping("/api/payments/demo-status")
+    public DemoPaymentStatusResponse getDemoPaymentStatus() {
+        return new DemoPaymentStatusResponse(demoPaymentService.isDemoPaymentsEnabled());
+    }
+
+    /**
+     * Simulates a DEMO-only payment for the authenticated owning {@code CUSTOMER}'s order.
+     * Strictly disabled unless {@code TOMATO_DEMO_PAYMENTS_ENABLED=true}.
+     */
+    @PostMapping("/api/orders/{orderId}/payment/demo")
+    @PreAuthorize("hasRole('CUSTOMER')")
+    public DemoPaymentResponse simulateDemoPayment(@PathVariable UUID orderId) {
+        TomatoUserDetails caller = SecurityUtils.getCurrentUser();
+        return demoPaymentService.simulateDemoPayment(orderId, caller);
     }
 }
 

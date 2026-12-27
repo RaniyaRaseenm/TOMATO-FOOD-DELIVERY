@@ -18,7 +18,11 @@ import { useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { ApiError, getFriendlyErrorMessage } from '../../api/client';
 import { cancelOrderApi, getOrderApi, getOrderHistoryApi } from '../../api/orders';
-import { getOrderPaymentApi } from '../../api/payments';
+import {
+  getDemoPaymentStatusApi,
+  getOrderPaymentApi,
+  simulateDemoPaymentApi,
+} from '../../api/payments';
 import { getRestaurantApi } from '../../api/restaurants';
 import { CustomerLayout } from '../../components/customer/CustomerLayout';
 import { Alert } from '../../components/ui/Alert';
@@ -33,6 +37,7 @@ import {
   PAYMENT_STATUS_META,
   shortOrderId,
 } from '../../lib/orders';
+import { useAuthStore } from '../../stores/authStore';
 
 export function OrderDetailPage() {
   const { orderId = '' } = useParams();
@@ -40,8 +45,10 @@ export function OrderDetailPage() {
   const queryClient = useQueryClient();
 
   const navState = location.state as { justPlaced?: boolean; replayed?: boolean } | null;
+  const user = useAuthStore((s) => s.user);
   const [showCancelForm, setShowCancelForm] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
+  const [demoNotice, setDemoNotice] = useState<string | null>(null);
 
   const orderQuery = useQuery({
     queryKey: ['order', orderId],
@@ -70,6 +77,25 @@ export function OrderDetailPage() {
     queryKey: ['order-payment', orderId],
     queryFn: () => getOrderPaymentApi(orderId),
     enabled: Boolean(orderId) && orderQuery.isSuccess,
+  });
+
+  const demoStatusQuery = useQuery({
+    queryKey: ['demo-payment-status'],
+    queryFn: getDemoPaymentStatusApi,
+    enabled: Boolean(user),
+    staleTime: 60_000,
+    retry: 1,
+  });
+
+  const demoPaymentMutation = useMutation({
+    mutationFn: () => simulateDemoPaymentApi(orderId),
+    onSuccess: (result) => {
+      setDemoNotice(result.message);
+      void queryClient.invalidateQueries({ queryKey: ['order', orderId] });
+      void queryClient.invalidateQueries({ queryKey: ['order-payment', orderId] });
+      void queryClient.invalidateQueries({ queryKey: ['order-history', orderId] });
+      void queryClient.invalidateQueries({ queryKey: ['my-orders'] });
+    },
   });
 
   const restaurantQuery = useQuery({
@@ -463,43 +489,100 @@ export function OrderDetailPage() {
                         {PAYMENT_STATUS_META[paymentStatus ?? 'PENDING'].description}
                       </p>
 
-                      {paymentStatus === 'PENDING' && (
-                        <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
-                          <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                          <span>
-                            Payment initiation is not yet integrated on the backend. This backend
-                            accepts payment confirmations only via its server-to-server HMAC-SHA256
-                            webhook.
-                          </span>
-                        </div>
+                      {demoNotice && (
+                        <Alert tone="success" title="Demo payment recorded">
+                          {demoNotice}
+                        </Alert>
                       )}
+
+                      {demoPaymentMutation.isError && (
+                        <Alert tone="error" title="Demo payment failed">
+                          {getFriendlyErrorMessage(
+                            demoPaymentMutation.error,
+                            'Could not simulate demo payment. Please try again.',
+                          )}
+                        </Alert>
+                      )}
+
+                      {paymentStatus === 'PENDING' &&
+                        order.status === 'PLACED' &&
+                        user?.role === 'CUSTOMER' &&
+                        demoStatusQuery.data?.demoPaymentsEnabled === true && (
+                          <div className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+                            <div className="flex items-start gap-2">
+                              <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                              <div className="space-y-1 leading-relaxed">
+                                <p className="font-bold">Demo only. No real money will be charged.</p>
+                                <p className="text-amber-900">
+                                  Demo payment mode is enabled for evaluation. Simulating payment
+                                  marks this order&apos;s payment as <code>SUCCEEDED</code> with a{' '}
+                                  <code>demo_pay_</code> reference so the restaurant can accept it.
+                                </p>
+                              </div>
+                            </div>
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="sm"
+                              fullWidth
+                              isLoading={demoPaymentMutation.isPending}
+                              loadingText="Simulating demo payment…"
+                              onClick={() => void demoPaymentMutation.mutate()}
+                            >
+                              Simulate Demo Payment
+                            </Button>
+                          </div>
+                        )}
+
+                      {paymentStatus === 'PENDING' &&
+                        demoStatusQuery.data?.demoPaymentsEnabled !== true && (
+                          <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
+                            <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                            <span>
+                              Payment initiation is not yet integrated on the backend. This backend
+                              accepts payment confirmations only via its server-to-server HMAC-SHA256
+                              webhook.
+                            </span>
+                          </div>
+                        )}
 
                       {paymentRecords.length > 0 ? (
                         <ul className="space-y-2 border-t border-line pt-3">
-                          {paymentRecords.map((rec) => (
-                            <li
-                              key={rec.id}
-                              className="rounded-xl border border-line bg-canvas p-3 text-xs"
-                            >
-                              <div className="flex items-center justify-between font-semibold text-ink">
-                                <span className="inline-flex items-center gap-1">
-                                  <ShieldCheck className="h-3.5 w-3.5 text-herb" />
-                                  {rec.status}
-                                </span>
-                                <span className="tabular-nums">
-                                  {formatPrice(rec.amount)} ({rec.currency})
-                                </span>
-                              </div>
-                              <p className="mt-1 truncate font-mono text-[11px] text-ink-subtle">
-                                Ref: {rec.providerPaymentId}
-                              </p>
-                              <p className="mt-0.5 text-[11px] text-ink-subtle">
-                                {rec.paidAt
-                                  ? `Paid ${formatOrderTimestamp(rec.paidAt)}`
-                                  : `Recorded ${formatOrderTimestamp(rec.createdAt)}`}
-                              </p>
-                            </li>
-                          ))}
+                          {paymentRecords.map((rec) => {
+                            const isDemo = rec.providerPaymentId.startsWith('demo_pay_');
+                            return (
+                              <li
+                                key={rec.id}
+                                className="rounded-xl border border-line bg-canvas p-3 text-xs"
+                              >
+                                <div className="flex items-center justify-between gap-2 font-semibold text-ink">
+                                  <span className="inline-flex flex-wrap items-center gap-1.5">
+                                    <ShieldCheck className="h-3.5 w-3.5 text-herb" />
+                                    <span>{rec.status}</span>
+                                    {isDemo && (
+                                      <Badge className="bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-900 ring-1 ring-amber-300">
+                                        DEMO
+                                      </Badge>
+                                    )}
+                                  </span>
+                                  <span className="tabular-nums">
+                                    {formatPrice(rec.amount)} ({rec.currency})
+                                  </span>
+                                </div>
+                                <p className="mt-1 truncate font-mono text-[11px] text-ink-subtle">
+                                  Ref: {rec.providerPaymentId}
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-ink-subtle">
+                                  {isDemo
+                                    ? 'Simulated demo payment (no real money charged) · '
+                                    : ''}
+                                  {rec.paidAt
+                                    ? `Paid ${formatOrderTimestamp(rec.paidAt)}`
+                                    : `Recorded ${formatOrderTimestamp(rec.createdAt)}`}
+                                </p>
+                              </li>
+                            );
+                          })}
                         </ul>
                       ) : (
                         <p className="text-xs text-ink-subtle">
