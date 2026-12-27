@@ -220,8 +220,16 @@ public class DispatchEngine {
                 .toList();
 
         if (candidateIds.isEmpty()) {
-            return scheduleNoRiderRetry(job, searchRadius, now,
-                    "No eligible riders found within " + searchRadius + " km");
+            long staleHeartbeatCount = geoMatches.stream()
+                    .filter(match -> !match.heartbeatAlive())
+                    .count();
+            long excludedInRangeCount = geoMatches.stream()
+                    .filter(RiderLocationRedisRepository.NearbyGeoMatch::heartbeatAlive)
+                    .filter(match -> excludedRiderIds.contains(match.riderId()))
+                    .count();
+            String reason = buildNoCandidateReason(
+                    searchRadius, geoMatches.size(), staleHeartbeatCount, excludedInRangeCount);
+            return scheduleNoRiderRetry(job, searchRadius, now, reason);
         }
 
         // Single batch PostgreSQL lookup to avoid N+1 queries
@@ -276,6 +284,20 @@ public class DispatchEngine {
                 && rider.hasAvailableCapacity()
                 && rider.getLastPingAt() != null
                 && !rider.getLastPingAt().isBefore(pingCutoff);
+    }
+
+    private String buildNoCandidateReason(
+            double searchRadius,
+            int totalInGeo,
+            long staleHeartbeatCount,
+            long excludedInRangeCount) {
+        if (totalInGeo == 0) {
+            return "No eligible riders found within " + searchRadius + " km (0 in Redis GEO)";
+        }
+        return "No eligible riders found within " + searchRadius + " km ("
+                + totalInGeo + " in Redis GEO, "
+                + staleHeartbeatCount + " stale heartbeat, "
+                + excludedInRangeCount + " excluded by prior offers)";
     }
 
     private DispatchOutcome scheduleNoRiderRetry(

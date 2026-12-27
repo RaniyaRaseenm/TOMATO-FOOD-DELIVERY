@@ -62,5 +62,16 @@ class AdminBootstrapRunnerTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("at least 8 characters");
     }
+
+    @Test
+    void doesNotOverwriteExistingNonAdminAccountWithSameEmail() {
+        when(userRepository.existsByEmailIgnoreCase("existing@tomato.local")).thenReturn(true);
+        AdminBootstrapRunner runner = new AdminBootstrapRunner(
+                userRepository, passwordEncoder, "existing@tomato.local", "AdminPass123!", "Tomato Admin");
+
+        runner.run(new DefaultApplicationArguments());
+
+        verify(userRepository, never()).save(any(User.class));
+    }
 }
 

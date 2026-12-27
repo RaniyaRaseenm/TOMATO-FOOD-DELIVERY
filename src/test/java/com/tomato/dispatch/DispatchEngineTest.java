@@ -258,5 +258,40 @@ class DispatchEngineTest {
         verify(offerRepository).saveAndFlush(captor.capture());
         assertThat(captor.getValue().getRiderId()).isEqualTo(riderBId);
     }
+
+    @Test
+    void reportsAccurateDiagnosticReasonWhenNearbyRidersAreStaleOrExcluded() {
+        UUID orderId = UUID.randomUUID();
+        UUID restId = UUID.randomUUID();
+        UUID staleRiderId = UUID.randomUUID();
+        UUID excludedRiderId = UUID.randomUUID();
+
+        Order order = readyOrder(orderId, restId, PaymentStatus.SUCCEEDED, null);
+        DispatchJob job = new DispatchJob(orderId, 20.0, NOW);
+
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
+        when(jobRepository.findByOrderIdForUpdate(orderId)).thenReturn(Optional.of(job));
+        when(offerRepository.findByOrderIdAndStatus(orderId, DispatchOfferStatus.PENDING))
+                .thenReturn(Optional.empty());
+        when(restaurantRepository.findById(restId)).thenReturn(Optional.of(restaurant(restId)));
+
+        // Case 1: 0 riders in Redis GEO
+        when(redisRepository.findNearby(12.9716, 77.5946, 20.0, 50)).thenReturn(List.of());
+        when(offerRepository.findRiderIdsByOrderIdAndStatusIn(eq(orderId), any())).thenReturn(Set.of());
+        assertThat(engine.attemptDispatch(orderId)).isEqualTo(DispatchEngine.DispatchOutcome.WAITING_FOR_RIDER);
+        assertThat(job.getLastError()).isEqualTo("No eligible riders found within 20.0 km (0 in Redis GEO)");
+
+        // Case 2: 2 riders in Redis GEO — 1 stale heartbeat, 1 excluded by prior EXPIRED/REJECTED offer
+        when(redisRepository.findNearby(12.9716, 77.5946, 20.0, 50)).thenReturn(List.of(
+                new RiderLocationRedisRepository.NearbyGeoMatch(staleRiderId, 12.97, 77.59, 1.0, NOW.minusSeconds(90), false),
+                new RiderLocationRedisRepository.NearbyGeoMatch(excludedRiderId, 12.97, 77.59, 1.5, NOW, true)
+        ));
+        when(offerRepository.findRiderIdsByOrderIdAndStatusIn(eq(orderId), any()))
+                .thenReturn(Set.of(excludedRiderId));
+        assertThat(engine.attemptDispatch(orderId)).isEqualTo(DispatchEngine.DispatchOutcome.WAITING_FOR_RIDER);
+        assertThat(job.getLastError())
+                .isEqualTo("No eligible riders found within 20.0 km (2 in Redis GEO, 1 stale heartbeat, 1 excluded by prior offers)");
+        verify(offerRepository, never()).saveAndFlush(any());
+    }
 }
 
