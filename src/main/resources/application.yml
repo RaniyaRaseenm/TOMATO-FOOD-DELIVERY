@@ -60,6 +60,8 @@ tomato:
     recovery-interval-ms: ${DISPATCH_RECOVERY_INTERVAL_MS:2000}
     stream-poll-interval-ms: ${DISPATCH_STREAM_POLL_INTERVAL_MS:1000}
     stream-enabled: ${DISPATCH_STREAM_ENABLED:true}
+    expired-offer-cooldown-seconds: ${DISPATCH_EXPIRED_OFFER_COOLDOWN_SECONDS:120}
+    max-expired-offers-per-rider: ${DISPATCH_MAX_EXPIRED_OFFERS_PER_RIDER:3}
   tracking:
     average-speed-kmh: ${TRACKING_AVERAGE_SPEED_KMH:25.0}
     road-distance-factor: ${TRACKING_ROAD_DISTANCE_FACTOR:1.3}

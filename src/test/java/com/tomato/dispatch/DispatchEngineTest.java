@@ -293,5 +293,111 @@ class DispatchEngineTest {
                 .isEqualTo("No eligible riders found within 20.0 km (2 in Redis GEO, 1 stale heartbeat, 1 excluded by prior offers)");
         verify(offerRepository, never()).saveAndFlush(any());
     }
+
+    @Test
+    void usesPermanentExclusionsSeparatelyFromExpiredOfferCooldownAndCap() {
+        UUID orderId = UUID.randomUUID();
+        UUID restId = UUID.randomUUID();
+        UUID permanentlyExcludedId = UUID.randomUUID();
+        UUID expiredInCooldownId = UUID.randomUUID();
+        UUID expiredEligibleId = UUID.randomUUID();
+
+        Order order = readyOrder(orderId, restId, PaymentStatus.SUCCEEDED, null);
+        DispatchJob job = new DispatchJob(orderId, 10.0, NOW);
+        Rider eligibleRider = rider(expiredEligibleId, 0, 2, true, NOW.minusSeconds(5));
+
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
+        when(jobRepository.findByOrderIdForUpdate(orderId)).thenReturn(Optional.of(job));
+        when(offerRepository.findByOrderIdAndStatus(orderId, DispatchOfferStatus.PENDING))
+                .thenReturn(Optional.empty());
+        when(restaurantRepository.findById(restId)).thenReturn(Optional.of(restaurant(restId)));
+        when(redisRepository.findNearby(12.9716, 77.5946, 10.0, 50)).thenReturn(List.of(
+                new RiderLocationRedisRepository.NearbyGeoMatch(permanentlyExcludedId, 12.97, 77.59, 1.0, NOW, true),
+                new RiderLocationRedisRepository.NearbyGeoMatch(expiredInCooldownId, 12.97, 77.59, 2.0, NOW, true),
+                new RiderLocationRedisRepository.NearbyGeoMatch(expiredEligibleId, 12.97, 77.59, 5.93, NOW, true)
+        ));
+        when(offerRepository.findRiderIdsByOrderIdAndStatusIn(orderId, DispatchEngine.PERMANENT_EXCLUDED_STATUSES))
+                .thenReturn(Set.of(permanentlyExcludedId));
+        when(offerRepository.findExcludedExpiredRiderIds(orderId, NOW.minusSeconds(120), 3L))
+                .thenReturn(Set.of(expiredInCooldownId));
+        when(riderRepository.findAllById(List.of(expiredEligibleId))).thenReturn(List.of(eligibleRider));
+        when(riderRepository.findByIdForUpdate(expiredEligibleId)).thenReturn(Optional.of(eligibleRider));
+        when(offerRepository.saveAndFlush(any(DispatchOffer.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        DispatchEngine.DispatchOutcome outcome = engine.attemptDispatch(orderId);
+
+        assertThat(outcome).isEqualTo(DispatchEngine.DispatchOutcome.OFFER_CREATED);
+        verify(offerRepository).findRiderIdsByOrderIdAndStatusIn(orderId, DispatchEngine.PERMANENT_EXCLUDED_STATUSES);
+        assertThat(DispatchEngine.PERMANENT_EXCLUDED_STATUSES).containsExactlyInAnyOrder(
+                DispatchOfferStatus.PENDING, DispatchOfferStatus.ACCEPTED, DispatchOfferStatus.REJECTED);
+        verify(offerRepository).findExcludedExpiredRiderIds(orderId, NOW.minusSeconds(120), 3L);
+
+        ArgumentCaptor<DispatchOffer> captor = ArgumentCaptor.forClass(DispatchOffer.class);
+        verify(offerRepository).saveAndFlush(captor.capture());
+        assertThat(captor.getValue().getRiderId()).isEqualTo(expiredEligibleId);
+        assertThat(captor.getValue().getDistanceKm()).isEqualTo(5.93);
+    }
+
+    @Test
+    void doesNotReofferExpiredClearedRiderIfNoLongerEligibleInPostgresOrHeartbeat() {
+        UUID orderId = UUID.randomUUID();
+        UUID restId = UUID.randomUUID();
+        UUID riderId = UUID.randomUUID();
+
+        Order order = readyOrder(orderId, restId, PaymentStatus.SUCCEEDED, null);
+        DispatchJob job = new DispatchJob(orderId, 10.0, NOW);
+        Rider busyRider = rider(riderId, 2, 2, true, NOW);
+
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
+        when(jobRepository.findByOrderIdForUpdate(orderId)).thenReturn(Optional.of(job));
+        when(offerRepository.findByOrderIdAndStatus(orderId, DispatchOfferStatus.PENDING))
+                .thenReturn(Optional.empty());
+        when(restaurantRepository.findById(restId)).thenReturn(Optional.of(restaurant(restId)));
+        when(redisRepository.findNearby(12.9716, 77.5946, 10.0, 50)).thenReturn(List.of(
+                new RiderLocationRedisRepository.NearbyGeoMatch(riderId, 12.97, 77.59, 5.93, NOW, true)
+        ));
+        when(offerRepository.findRiderIdsByOrderIdAndStatusIn(orderId, DispatchEngine.PERMANENT_EXCLUDED_STATUSES))
+                .thenReturn(Set.of());
+        when(offerRepository.findExcludedExpiredRiderIds(orderId, NOW.minusSeconds(120), 3L))
+                .thenReturn(Set.of());
+        when(riderRepository.findAllById(List.of(riderId))).thenReturn(List.of(busyRider));
+
+        assertThat(engine.attemptDispatch(orderId)).isEqualTo(DispatchEngine.DispatchOutcome.WAITING_FOR_RIDER);
+        verify(offerRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void clampsMaxExpiredOffersPerRiderToAtLeastOneAndCooldownToNonNegative() {
+        DispatchEngine legacyEngine = new DispatchEngine(
+                orderRepository, restaurantRepository, riderRepository, redisRepository,
+                offerRepository, jobRepository,
+                true, 30L, 60L, 5.0, 5.0, 20.0, 50, 10L, 60L,
+                -10L, 0,
+                Clock.fixed(NOW, ZoneOffset.UTC));
+
+        UUID orderId = UUID.randomUUID();
+        UUID restId = UUID.randomUUID();
+        UUID riderId = UUID.randomUUID();
+
+        Order order = readyOrder(orderId, restId, PaymentStatus.SUCCEEDED, null);
+        DispatchJob job = new DispatchJob(orderId, 10.0, NOW);
+
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
+        when(jobRepository.findByOrderIdForUpdate(orderId)).thenReturn(Optional.of(job));
+        when(offerRepository.findByOrderIdAndStatus(orderId, DispatchOfferStatus.PENDING))
+                .thenReturn(Optional.empty());
+        when(restaurantRepository.findById(restId)).thenReturn(Optional.of(restaurant(restId)));
+        when(redisRepository.findNearby(12.9716, 77.5946, 10.0, 50)).thenReturn(List.of(
+                new RiderLocationRedisRepository.NearbyGeoMatch(riderId, 12.97, 77.59, 5.93, NOW, true)
+        ));
+        when(offerRepository.findRiderIdsByOrderIdAndStatusIn(orderId, DispatchEngine.PERMANENT_EXCLUDED_STATUSES))
+                .thenReturn(Set.of());
+        when(offerRepository.findExcludedExpiredRiderIds(orderId, NOW, 1L))
+                .thenReturn(Set.of(riderId));
+
+        assertThat(legacyEngine.attemptDispatch(orderId)).isEqualTo(DispatchEngine.DispatchOutcome.WAITING_FOR_RIDER);
+        verify(offerRepository).findExcludedExpiredRiderIds(orderId, NOW, 1L);
+        verify(offerRepository, never()).saveAndFlush(any());
+    }
 }
 

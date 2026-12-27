@@ -428,4 +428,142 @@ class DispatchConcurrencyIntegrationTest {
         assertThat(jobRepository.findByOrderId(paid.getId()).orElseThrow().getStatus())
                 .isEqualTo(DispatchJobStatus.CANCELLED);
     }
+
+    @Test
+    void expiredOfferEnforcesCooldownPreservesAuditHistoryAndReoffersAfterCooldown() {
+        User cust = createUser("cust", UserRole.CUSTOMER);
+        User owner = createUser("owner", UserRole.RESTAURANT);
+        User uA = createUser("riderA", UserRole.RIDER);
+        Restaurant rest = createRestaurant(owner.getId());
+        Rider riderA = createRiderAt(uA, 12.9750, 77.5980, 0, 2);
+        Order order = createReadyOrder(cust.getId(), rest.getId(), true);
+
+        // Insert 1 EXPIRED offer just inside the 120s cooldown window (118s ago)
+        jdbcTemplate.update("""
+                INSERT INTO dispatch_offers (order_id, rider_id, distance_km, status, offered_at, expires_at, responded_at, version)
+                VALUES (?, ?, 0.5, 'EXPIRED', NOW() - INTERVAL '148 seconds', NOW() - INTERVAL '118 seconds', NOW() - INTERVAL '118 seconds', 0)
+                """, order.getId(), riderA.getId());
+
+        assertThat(dispatchEngine.attemptDispatch(order.getId()))
+                .isEqualTo(DispatchEngine.DispatchOutcome.WAITING_FOR_RIDER);
+        assertThat(offerRepository.findByOrderIdOrderByOfferedAtAsc(order.getId())).hasSize(1);
+
+        // Move responded_at past the exact 120s cooldown boundary (121s ago)
+        jdbcTemplate.update("""
+                UPDATE dispatch_offers
+                   SET offered_at = NOW() - INTERVAL '151 seconds',
+                       expires_at = NOW() - INTERVAL '121 seconds',
+                       responded_at = NOW() - INTERVAL '121 seconds'
+                 WHERE order_id = ?
+                """, order.getId());
+
+        assertThat(dispatchEngine.attemptDispatch(order.getId()))
+                .isEqualTo(DispatchEngine.DispatchOutcome.OFFER_CREATED);
+
+        List<DispatchOffer> history = offerRepository.findByOrderIdOrderByOfferedAtAsc(order.getId());
+        assertThat(history).hasSize(2);
+        assertThat(history.get(0).getStatus()).isEqualTo(DispatchOfferStatus.EXPIRED);
+        assertThat(history.get(1).getStatus()).isEqualTo(DispatchOfferStatus.PENDING);
+        assertThat(history.get(1).getRiderId()).isEqualTo(riderA.getId());
+    }
+
+    @Test
+    void expiredOfferWithNullRespondedAtUsesExpiresAtFallbackAndRejectRemainsPermanent() {
+        User cust = createUser("cust", UserRole.CUSTOMER);
+        User owner = createUser("owner", UserRole.RESTAURANT);
+        User uRejected = createUser("riderRej", UserRole.RIDER);
+        User uExpired = createUser("riderExp", UserRole.RIDER);
+        Restaurant rest = createRestaurant(owner.getId());
+        Rider riderRejected = createRiderAt(uRejected, 12.9720, 77.5950, 0, 2); // closer
+        Rider riderExpired = createRiderAt(uExpired, 12.9750, 77.5980, 0, 2);   // farther
+        Order order = createReadyOrder(cust.getId(), rest.getId(), true);
+
+        // Closer rider has old REJECTED offer (10 min ago) -> still permanently excluded
+        jdbcTemplate.update("""
+                INSERT INTO dispatch_offers (order_id, rider_id, distance_km, status, offered_at, expires_at, responded_at, version)
+                VALUES (?, ?, 0.2, 'REJECTED', NOW() - INTERVAL '600 seconds', NOW() - INTERVAL '570 seconds', NOW() - INTERVAL '595 seconds', 0)
+                """, order.getId(), riderRejected.getId());
+
+        // Farther rider has EXPIRED offer with NULL responded_at and expires_at 125s ago -> eligible via COALESCE
+        jdbcTemplate.update("""
+                INSERT INTO dispatch_offers (order_id, rider_id, distance_km, status, offered_at, expires_at, responded_at, version)
+                VALUES (?, ?, 0.5, 'EXPIRED', NOW() - INTERVAL '155 seconds', NOW() - INTERVAL '125 seconds', NULL, 0)
+                """, order.getId(), riderExpired.getId());
+
+        assertThat(dispatchEngine.attemptDispatch(order.getId()))
+                .isEqualTo(DispatchEngine.DispatchOutcome.OFFER_CREATED);
+
+        DispatchOffer pending = offerRepository.findByOrderIdAndStatus(order.getId(), DispatchOfferStatus.PENDING)
+                .orElseThrow();
+        assertThat(pending.getRiderId()).isEqualTo(riderExpired.getId());
+    }
+
+    @Test
+    void maxExpiredOffersPerRiderStopsSpammingEvenAfterCooldown() {
+        User cust = createUser("cust", UserRole.CUSTOMER);
+        User owner = createUser("owner", UserRole.RESTAURANT);
+        User uA = createUser("riderA", UserRole.RIDER);
+        Restaurant rest = createRestaurant(owner.getId());
+        Rider riderA = createRiderAt(uA, 12.9750, 77.5980, 0, 2);
+        Order order = createReadyOrder(cust.getId(), rest.getId(), true);
+
+        // Insert 3 EXPIRED offers all well past the 120s cooldown
+        for (int i = 0; i < 3; i++) {
+            int minutesAgo = 15 - (i * 4);
+            jdbcTemplate.update("""
+                    INSERT INTO dispatch_offers (order_id, rider_id, distance_km, status, offered_at, expires_at, responded_at, version)
+                    VALUES (?, ?, 0.5, 'EXPIRED', NOW() - (? || ' minutes')::interval - INTERVAL '30 seconds',
+                            NOW() - (? || ' minutes')::interval, NOW() - (? || ' minutes')::interval, 0)
+                    """, order.getId(), riderA.getId(), minutesAgo, minutesAgo, minutesAgo);
+        }
+
+        assertThat(dispatchEngine.attemptDispatch(order.getId()))
+                .isEqualTo(DispatchEngine.DispatchOutcome.WAITING_FOR_RIDER);
+        assertThat(offerRepository.findByOrderIdOrderByOfferedAtAsc(order.getId())).hasSize(3);
+    }
+
+    @Test
+    void concurrentRedispatchAfterCooldownCreatesOnlyOneNewPendingOfferAndKeepsExpiredHistory() throws Exception {
+        User cust = createUser("cust", UserRole.CUSTOMER);
+        User owner = createUser("owner", UserRole.RESTAURANT);
+        User uA = createUser("riderA", UserRole.RIDER);
+        Restaurant rest = createRestaurant(owner.getId());
+        Rider riderA = createRiderAt(uA, 12.9750, 77.5980, 0, 2);
+        Order order = createReadyOrder(cust.getId(), rest.getId(), true);
+
+        jdbcTemplate.update("""
+                INSERT INTO dispatch_offers (order_id, rider_id, distance_km, status, offered_at, expires_at, responded_at, version)
+                VALUES (?, ?, 0.5, 'EXPIRED', NOW() - INTERVAL '180 seconds', NOW() - INTERVAL '150 seconds', NOW() - INTERVAL '150 seconds', 0)
+                """, order.getId(), riderA.getId());
+
+        int threads = 5;
+        CountDownLatch startGun = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        AtomicInteger created = new AtomicInteger();
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    startGun.await();
+                    if (dispatchEngine.attemptDispatch(order.getId()) == DispatchEngine.DispatchOutcome.OFFER_CREATED) {
+                        created.incrementAndGet();
+                    }
+                    return null;
+                }));
+            }
+            startGun.countDown();
+            for (Future<?> f : futures) {
+                f.get(15, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(created.get()).isEqualTo(1);
+        List<DispatchOffer> history = offerRepository.findByOrderIdOrderByOfferedAtAsc(order.getId());
+        assertThat(history).hasSize(2);
+        assertThat(history.get(0).getStatus()).isEqualTo(DispatchOfferStatus.EXPIRED);
+        assertThat(history.get(1).getStatus()).isEqualTo(DispatchOfferStatus.PENDING);
+        assertThat(history.get(1).getRiderId()).isEqualTo(riderA.getId());
+    }
 }

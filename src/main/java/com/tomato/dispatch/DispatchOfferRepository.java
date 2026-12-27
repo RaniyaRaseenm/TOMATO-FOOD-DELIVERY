@@ -45,6 +45,20 @@ public interface DispatchOfferRepository extends JpaRepository<DispatchOffer, UU
             @Param("orderId") UUID orderId,
             @Param("statuses") Collection<DispatchOfferStatus> statuses);
 
+    @Query("""
+            SELECT o.riderId
+              FROM DispatchOffer o
+             WHERE o.orderId = :orderId
+               AND o.status = com.tomato.dispatch.DispatchOfferStatus.EXPIRED
+             GROUP BY o.riderId
+            HAVING MAX(COALESCE(o.respondedAt, o.expiresAt)) > :cooldownCutoff
+                OR COUNT(o) >= :maxExpiredOffersPerRider
+            """)
+    Set<UUID> findExcludedExpiredRiderIds(
+            @Param("orderId") UUID orderId,
+            @Param("cooldownCutoff") Instant cooldownCutoff,
+            @Param("maxExpiredOffersPerRider") long maxExpiredOffersPerRider);
+
     @Modifying(flushAutomatically = true)
     @Query("""
             UPDATE DispatchOffer o

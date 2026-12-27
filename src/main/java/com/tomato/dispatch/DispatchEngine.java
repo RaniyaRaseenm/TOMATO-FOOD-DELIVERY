@@ -23,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -38,12 +39,14 @@ import java.util.stream.Collectors;
 @Service
 public class DispatchEngine {
 
-    static final Set<DispatchOfferStatus> EXCLUDED_STATUSES = EnumSet.of(
+    static final Set<DispatchOfferStatus> PERMANENT_EXCLUDED_STATUSES = EnumSet.of(
             DispatchOfferStatus.PENDING,
             DispatchOfferStatus.ACCEPTED,
-            DispatchOfferStatus.REJECTED,
-            DispatchOfferStatus.EXPIRED
+            DispatchOfferStatus.REJECTED
     );
+
+    private static final long DEFAULT_EXPIRED_OFFER_COOLDOWN_SECONDS = 120L;
+    private static final int DEFAULT_MAX_EXPIRED_OFFERS_PER_RIDER = 3;
 
     private static final Logger log = LoggerFactory.getLogger(DispatchEngine.class);
 
@@ -62,6 +65,8 @@ public class DispatchEngine {
     private final int geoCandidateLimit;
     private final long retryBackoffSeconds;
     private final long maxRetryBackoffSeconds;
+    private final long expiredOfferCooldownSeconds;
+    private final int maxExpiredOffersPerRider;
     private final Clock clock;
 
     @Autowired
@@ -79,13 +84,16 @@ public class DispatchEngine {
             @Value("${tomato.dispatch.max-radius-km:20.0}") double maxRadiusKm,
             @Value("${tomato.dispatch.geo-candidate-limit:50}") int geoCandidateLimit,
             @Value("${tomato.dispatch.retry-backoff-seconds:10}") long retryBackoffSeconds,
-            @Value("${tomato.dispatch.max-retry-backoff-seconds:60}") long maxRetryBackoffSeconds) {
+            @Value("${tomato.dispatch.max-retry-backoff-seconds:60}") long maxRetryBackoffSeconds,
+            @Value("${tomato.dispatch.expired-offer-cooldown-seconds:120}") long expiredOfferCooldownSeconds,
+            @Value("${tomato.dispatch.max-expired-offers-per-rider:3}") int maxExpiredOffersPerRider) {
         this(orderRepository, restaurantRepository, riderRepository, riderLocationRedisRepository,
                 offerRepository, jobRepository, requirePaymentBeforeAccept,
                 properties.dispatch().offerTimeoutSeconds(),
                 properties.rider().offlineThresholdSeconds(),
                 initialRadiusKm, radiusStepKm, maxRadiusKm, geoCandidateLimit,
-                retryBackoffSeconds, maxRetryBackoffSeconds, Clock.systemUTC());
+                retryBackoffSeconds, maxRetryBackoffSeconds,
+                expiredOfferCooldownSeconds, maxExpiredOffersPerRider, Clock.systemUTC());
     }
 
     DispatchEngine(
@@ -105,6 +113,33 @@ public class DispatchEngine {
             long retryBackoffSeconds,
             long maxRetryBackoffSeconds,
             Clock clock) {
+        this(orderRepository, restaurantRepository, riderRepository, riderLocationRedisRepository,
+                offerRepository, jobRepository, requirePaymentBeforeAccept,
+                offerTimeoutSeconds, offlineThresholdSeconds,
+                initialRadiusKm, radiusStepKm, maxRadiusKm, geoCandidateLimit,
+                retryBackoffSeconds, maxRetryBackoffSeconds,
+                DEFAULT_EXPIRED_OFFER_COOLDOWN_SECONDS, DEFAULT_MAX_EXPIRED_OFFERS_PER_RIDER, clock);
+    }
+
+    DispatchEngine(
+            OrderRepository orderRepository,
+            RestaurantRepository restaurantRepository,
+            RiderRepository riderRepository,
+            RiderLocationRedisRepository riderLocationRedisRepository,
+            DispatchOfferRepository offerRepository,
+            DispatchJobRepository jobRepository,
+            boolean requirePaymentBeforeAccept,
+            long offerTimeoutSeconds,
+            long offlineThresholdSeconds,
+            double initialRadiusKm,
+            double radiusStepKm,
+            double maxRadiusKm,
+            int geoCandidateLimit,
+            long retryBackoffSeconds,
+            long maxRetryBackoffSeconds,
+            long expiredOfferCooldownSeconds,
+            int maxExpiredOffersPerRider,
+            Clock clock) {
         this.orderRepository = orderRepository;
         this.restaurantRepository = restaurantRepository;
         this.riderRepository = riderRepository;
@@ -120,6 +155,8 @@ public class DispatchEngine {
         this.geoCandidateLimit = geoCandidateLimit;
         this.retryBackoffSeconds = retryBackoffSeconds;
         this.maxRetryBackoffSeconds = maxRetryBackoffSeconds;
+        this.expiredOfferCooldownSeconds = Math.max(0L, expiredOfferCooldownSeconds);
+        this.maxExpiredOffersPerRider = Math.max(1, maxExpiredOffersPerRider);
         this.clock = clock;
     }
 
@@ -211,7 +248,11 @@ public class DispatchEngine {
             return DispatchOutcome.REDIS_UNAVAILABLE;
         }
 
-        Set<UUID> excludedRiderIds = offerRepository.findRiderIdsByOrderIdAndStatusIn(orderId, EXCLUDED_STATUSES);
+        Set<UUID> excludedRiderIds = new HashSet<>(
+                offerRepository.findRiderIdsByOrderIdAndStatusIn(orderId, PERMANENT_EXCLUDED_STATUSES));
+        Instant expiredCooldownCutoff = now.minusSeconds(expiredOfferCooldownSeconds);
+        excludedRiderIds.addAll(offerRepository.findExcludedExpiredRiderIds(
+                orderId, expiredCooldownCutoff, maxExpiredOffersPerRider));
 
         List<UUID> candidateIds = geoMatches.stream()
                 .filter(RiderLocationRedisRepository.NearbyGeoMatch::heartbeatAlive)
