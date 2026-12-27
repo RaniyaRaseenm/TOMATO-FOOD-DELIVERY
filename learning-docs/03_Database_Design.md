@@ -149,7 +149,7 @@ Stores durable rider profile, availability, carrying capacity, and **latest** kn
 - `max_capacity`: `INT NOT NULL DEFAULT 2 CHECK (max_capacity > 0)` (configurable)
 - **Constraint guarantee:** `CHECK (active_order_count <= max_capacity)` — PostgreSQL itself refuses any bug that tries to exceed rider capacity!
 - `version`: for optimistic locking (`@Version`).
-- *Note:* We do **not** insert a new row here every 5 seconds — Redis holds hot 5s pings; PostgreSQL stores the latest snapshot for durability and M7/M5 fallback.
+- *Note:* We do **not** insert a new row here for every GPS ping — Redis holds hot pings (opt-in every 20s in the current frontend; 5s used in the illustrative scale calculation below); PostgreSQL stores the latest snapshot for durability and M7/M5 fallback.
 
 ### 2.4 `orders` & `order_items` (M2, M4, M5, M6, M7)
 Core table representing each food delivery order.

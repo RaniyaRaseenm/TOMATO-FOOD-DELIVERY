@@ -62,7 +62,7 @@ This document explains **every single technology required by the assignment PDF 
 - **What it is:** An ultra-fast **in-memory** key-value data store (data lives in RAM instead of spinning on disk, so reads/writes take microseconds to milliseconds).
 - **Why we use it:** Required by the PDF for **GEO queries, caching, and dispatch coordination** (and Pub/Sub for multi-instance live tracking).
 - **What problem it solves in Tomato:**
-  - **5-second GPS storm:** Handling hundreds of rider pings per second without overloading PostgreSQL.
+  - **Frequent GPS ingestion (5-second design target; 20s opt-in in current frontend):** Handling many rider pings per second without overloading PostgreSQL.
   - **Fast nearest-rider search:** `Redis GEO` (`GEOADD` / `GEOSEARCH`) finds nearby riders within a radius sorted by distance in milliseconds.
   - **Silent rider detection:** Keys with a **60-second TTL** (Time To Live) automatically expire when a rider stops pinging.
   - **Fast caching / excluded rider sets:** Remembers which riders already rejected or timed out for an order.
@@ -124,7 +124,7 @@ This document explains **every single technology required by the assignment PDF 
 | Question | PostgreSQL | Redis |
 | --- | --- | --- |
 | Where does data live? | Disk (durable) | RAM (ultra-fast; optional persistence) |
-| Best for | Orders, payments, users, audit history, locks | 5s GPS pings, nearest-rider GEO search, 60s TTL, dispatch stream |
+| Best for | Orders, payments, users, audit history, locks | Frequent GPS pings (20s opt-in in current frontend), nearest-rider GEO search, 60s TTL, dispatch stream |
 | If it restarts | Data is safe forever | Ephemeral caches/heartbeats rebuild; Streams can persist with AOF |
 | Analogy | Bank ledger book | Kitchen order board & live GPS radar |
 

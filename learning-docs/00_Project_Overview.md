@@ -11,7 +11,7 @@ Once a restaurant receives your order and finishes cooking the food, the deliver
 1. Find the **nearest available** delivery rider.
 2. Assign the order to that rider.
 3. Make sure **no other rider** can accept the same order at the same time.
-4. Track the rider's GPS location **every 5 seconds**.
+4. Track the rider's GPS location (**target-scale design assumption: every 5 seconds**; the current React/Capacitor frontend sends opt-in Auto GPS pings every **20 seconds**).
 5. Show the customer the rider's **real-time location** without refreshing the page.
 6. Calculate and **continuously update the estimated delivery time (ETA)**.
 
@@ -127,7 +127,7 @@ flowchart LR
 | **Phase 0** | Project Setup & Infrastructure | Foundation (Engineering) | Spring Boot 3 + Java 21 project, Docker Compose for PostgreSQL & Redis, DB schema migration setup (e.g., Flyway), base error handling. |
 | **Phase 1** | **M1: Auth & Roles** + Core Entities | 10 marks (`API and`) | Register/login, JWT issuance & validation, 4 roles enforced, ownership helper rules, seed restaurants & menu items. |
 | **Phase 2** | **M2: Order State Machine & Idempotency** | **15 marks** (`State and`) | Create order with `Idempotency-Key`, full state transition validator, cancellation rules, `order_status_history` audit table. *(Together with Phase 1 enables orders end-to-end.)* |
-| **Phase 3** | **M3: Rider Location Management** | 10 marks (`Location`) | 5-second location ping endpoint, Redis GEO indexing, nearest available rider query, 60-second heartbeat TTL + offline detection job. |
+| **Phase 3** | **M3: Rider Location Management** | 10 marks (`Location`) | Location ping endpoint (backend accepts any interval; current frontend Auto GPS is opt-in every 20s), Redis GEO indexing, nearest available rider query, 60-second heartbeat TTL + offline detection job. |
 | **Phase 4** | **M4: Automatic Dispatch (Highest Value!)** | **20 marks** (`Dispatch`) | Redis Streams producer on `READY`, async consumer worker, 30s offer expiry + retry next nearest rider, atomic DB conditional update + locking for double-accept race condition, carrying capacity enforcement. |
 | **Phase 5** | **M5: Real-Time Tracking & ETA** | **15 marks** (`Tracking`) | `GET /api/orders/{id}/track` SSE stream, Redis Pub/Sub fan-out, live push on status/location/assignment changes, Haversine-based dynamic ETA calculation. |
 | **Phase 6** | **M6: Payment Webhook Verification** | 10 marks (`Payment`) | Signed webhook endpoint, constant-time HMAC-SHA256 verification, replay window + unique event ID check, idempotent payment processing, gate `PLACED -> ACCEPTED` on confirmed payment. |

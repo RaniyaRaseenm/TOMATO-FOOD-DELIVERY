@@ -4,7 +4,7 @@
 
 Designed around a single-city target scale of **50,000 orders/day**, it goes beyond basic CRUD to solve real backend engineering problems:
 - **Concurrency safety:** preventing two riders from accepting the same order simultaneously and enforcing rider carrying capacity atomically.
-- **High-frequency GPS ingestion:** handling 5-second rider pings in Redis GEO with 60-second offline detection instead of hammering PostgreSQL.
+- **Frequent GPS ingestion:** storing opt-in rider GPS pings (every 20 seconds in the current frontend) in Redis GEO with 60-second offline detection instead of hammering PostgreSQL.
 - **Asynchronous dispatch:** decoupling `READY` order transitions from rider matching with durable PostgreSQL jobs + Redis Streams.
 - **Real-time tracking:** pushing live rider location, order status, and dynamic Haversine ETA over SSE + Redis Pub/Sub.
 - **Webhook integrity:** verifying HMAC-SHA256 signatures, replay windows, and idempotency before unlocking order acceptance.
@@ -45,8 +45,8 @@ Detailed beginner-friendly design notes live under [learning-docs/](learning-doc
 | --- | --- | --- |
 | **M1** | JWT authentication, 4 roles (`CUSTOMER`, `RESTAURANT`, `RIDER`, `ADMIN`), BCrypt, blocked `ADMIN` self-register, ownership/IDOR checks, restaurant & menu catalog | Verified |
 | **M2** | Order state machine (`PLACED -> ACCEPTED -> READY -> PICKED_UP -> DELIVERED` + transactional cancellation rules), payment-before-accept gate, scoped `Idempotency-Key` | Verified |
-| **M3** | Rider 5s GPS pings (`POST /api/riders/location`), Redis GEO + 60s heartbeat TTL + ZSET offline detection, availability toggle, admin nearby search | Verified |
-| **M4** | Automatic rider dispatch via durable `dispatch_jobs` + Redis Streams (`dispatch:stream`), 30s offer timeout, rejection/expiry fallback, radius expansion, 3-layer concurrency defense (`orders -> offers -> riders` lock, conditional SQL, partial unique indexes), carrying capacity | Verified |
+| **M3** | Rider GPS pings (`POST /api/riders/location`; current frontend Auto GPS is opt-in every 20s), Redis GEO + 60s heartbeat TTL + ZSET offline detection, availability toggle, admin nearby search | Verified |
+| **M4** | Automatic rider dispatch via durable `dispatch_jobs` + Redis Streams (`dispatch:stream`), 30s offer timeout, `120s` expired-offer cooldown (max `3` expired offers per rider per order), rejection fallback, radius expansion, 3-layer concurrency defense (`orders -> offers -> riders` lock, conditional SQL, partial unique indexes), carrying capacity | Verified |
 | **M5** | Real-time tracking SSE stream (`GET /api/orders/{orderId}/track`) + JSON snapshot, Redis Pub/Sub fan-out with local fallback, dynamic Haversine ETA, JSON error handling for SSE requests | Verified |
 | **M6** | Signed payment webhook (`POST /api/payments/webhook`), raw-body constant-time HMAC-SHA256, `±300s` replay window, fail-closed secret, idempotent duplicate `event_id` (`200 OK`), `V4` single-`SUCCEEDED`-per-order index | Verified |
 | **M7** | Grounded AI customer support (`POST /api/support/ask`), ownership-first RBAC, privacy-safe `SupportFactsResponse`, factual `delayReasons`, deterministic `GroundedSupportResponder`, optional `OpenAiCompatibleLlmClient` with timeouts & fact validation, prompt-injection blocking | Verified |
@@ -157,9 +157,12 @@ All defaults live in `src/main/resources/application.yml` and safe templates liv
 | `DISPATCH_OFFER_TIMEOUT_SECONDS` | `30` | Rider offer expiry window |
 | `DISPATCH_INITIAL_RADIUS_KM` / `STEP` / `MAX` | `5.0` / `5.0` / `20.0` | Expanding GEO search radius |
 | `DISPATCH_GEO_CANDIDATE_LIMIT` | `50` | Max nearby candidates fetched per attempt |
+| `TOMATO_CORS_ALLOWED_ORIGINS` | `https://localhost,http://localhost:5173` | Comma-separated allowed CORS origins for `/api/**` |
 | `DISPATCH_RETRY_BACKOFF_SECONDS` / `MAX` | `10` / `60` | Retry backoff bounds |
 | `DISPATCH_RECOVERY_INTERVAL_MS` | `2000` | Durable job recovery & expiry sweep interval |
 | `DISPATCH_STREAM_POLL_INTERVAL_MS` / `ENABLED` | `1000` / `true` | Redis Streams consumer settings |
+| `DISPATCH_EXPIRED_OFFER_COOLDOWN_SECONDS` | `120` | Cooldown before a rider with an `EXPIRED` offer becomes eligible again for the same order |
+| `DISPATCH_MAX_EXPIRED_OFFERS_PER_RIDER` | `3` | Maximum `EXPIRED` offers per rider per order before permanent exclusion (`1` disables re-offering) |
 | `TRACKING_AVERAGE_SPEED_KMH` | `25.0` | Speed assumption for Haversine ETA |
 | `TRACKING_ROAD_DISTANCE_FACTOR` | `1.3` | Straight-line to road distance multiplier |
 | `TRACKING_PICKUP_BUFFER_MINUTES` | `3` | Buffer added before pickup |
@@ -195,11 +198,14 @@ When running with `prod`, `application-prod.yml` and `ProductionSecurityValidato
 **Redis keys & channels:**
 - `riders:geo` (GEO), `rider:heartbeat:{riderId}` (60s TTL), `riders:last_ping` (ZSET)
 - `dispatch:stream` (Stream, consumer group `dispatch-workers`)
+- `dispatch:excluded:{orderId}` (Set, 24h TTL — best-effort mirror; PostgreSQL `dispatch_offers` is authoritative)
 - `order:tracking:{orderId}` (Pub/Sub channel)
+- *Note:* Spring Data Redis repository scanning is explicitly disabled (`spring.data.redis.repositories.enabled: false` in `application.yml`) because all Redis access uses `StringRedisTemplate` / `RedisConnectionFactory` directly.
 
 ### M4 Dispatch Recovery Architecture
 
 - **Source of truth:** PostgreSQL `dispatch_jobs` and `dispatch_offers` are the durable source of truth for dispatch state, retry scheduling, and excluded riders.
+- **Controlled expired-offer redispatch:** `PENDING`, `ACCEPTED`, and `REJECTED` offers remain permanently excluded for that order. `EXPIRED` offer rows are preserved as audit history and re-opened only after `DISPATCH_EXPIRED_OFFER_COOLDOWN_SECONDS` (default `120s`), capped at `DISPATCH_MAX_EXPIRED_OFFERS_PER_RIDER` (default `3`) expired offers per rider per order.
 - **Redis Streams role:** `dispatch:stream` is strictly a best-effort, low-latency dispatch notification trigger published after database commit; lost or unacknowledged stream messages do not lose dispatch work.
 - **Durable recovery sweeps:** `DispatchRecoveryJob.runRecoverySweep()` expires overdue `PENDING` offers and retries due `dispatch_jobs` (`PENDING` / `WAITING_FOR_RIDER`) from PostgreSQL every `2s` (`DISPATCH_RECOVERY_INTERVAL_MS`), even when Redis Stream messages are missed or unacknowledged.
 - **No Redis PEL reclaim required:** `DispatchStreamService.readPendingMessages()` reads new unread entries (`ReadOffset.lastConsumed()` / `>`); `XAUTOCLAIM`/`XCLAIM` PEL reclaim is intentionally not required by the current architecture because PostgreSQL recovery owns durable retries.
@@ -216,7 +222,7 @@ The web and Android frontend is built with **React 18**, **TypeScript**, **Vite*
 | --- | --- | --- |
 | **Customer** | `/customer`, `/customer/restaurants/:id`, `/customer/checkout`, `/customer/orders`, `/customer/orders/:id/track`, `/customer/support` | Register/login, browse open restaurants & menus, cart & idempotent checkout, order history/details, live SSE map tracking with ETA, grounded AI order support |
 | **Restaurant** | `/restaurant` | Manage own restaurants & open/closed status, manage menu items & availability, accept/mark-ready paid orders, inspect dispatch offers per order |
-| **Rider** | `/rider` | Toggle online/offline availability & view carrying capacity, send live GPS pings, accept/reject 30s dispatch offers, mark orders picked up & delivered |
+| **Rider** | `/rider` | Toggle online/offline availability & view carrying capacity, send manual or opt-in Auto GPS pings (every 20s), accept/reject 30s dispatch offers, mark orders picked up & delivered |
 | **Admin** | `/admin` | Strictly read-only console: backend/PostgreSQL/Redis health, real operational counts, user directory, restaurants & menus, orders & status histories, nearby active rider radar, per-order payment & dispatch lookup |
 
 **Run the frontend locally:**
@@ -245,7 +251,7 @@ Base URL (local verification): `http://localhost:8081`
 | M3 Riders | `POST /api/riders/location`, `PATCH /api/riders/availability`, `GET /api/riders/me`, `GET /api/riders/nearby` | `RIDER` / `ADMIN` (`/nearby`) |
 | M4 Dispatch | `GET /api/riders/offers`, `GET /api/offers/{offerId}`, `POST /api/offers/{offerId}/accept`, `POST /api/offers/{offerId}/reject`, `GET /api/orders/{id}/dispatch-offers` | Target `RIDER` / owning `RESTAURANT` / `ADMIN` |
 | M5 Tracking | `GET /api/orders/{orderId}/track` (SSE), `GET /api/orders/{orderId}/track/snapshot` (JSON) | Owning `CUSTOMER` / `ADMIN` |
-| M6 Payments | `POST /api/payments/webhook` (HMAC-SHA256 headers), `GET /api/orders/{orderId}/payment` | Signed webhook / owner / `ADMIN` |
+| M6 Payments | `POST /api/payments/webhook` (HMAC-SHA256 headers), `GET /api/orders/{orderId}/payment`, `GET /api/payments/demo-status`, `POST /api/orders/{orderId}/payment/demo` | Signed webhook / owner / `ADMIN` / authenticated (`demo-status`) / owning `CUSTOMER` (opt-in demo only) |
 | M7 AI Support | `POST /api/support/ask` | Owning `CUSTOMER` / `ADMIN` |
 
 Full endpoint details and error shapes: [learning-docs/04_API_Documentation.md](learning-docs/04_API_Documentation.md).
@@ -269,7 +275,17 @@ docker compose up -d postgres redis --wait
 ./mvnw test
 ```
 
-**Latest verified test result (JDK 21.0.13.1, Maven Wrapper):** **`183/183` tests passed across `44` test classes** (`0` failures, `0` errors, `0` skipped — re-verified after CORS configuration update in `SecurityConfig.java`). See [learning-docs/12_Testing_and_Concurrency.md](learning-docs/12_Testing_and_Concurrency.md) for the historical test matrix.
+**Latest verified test result (commit `a9fb34c`, JDK 21.0.13.1, Maven Wrapper):** **`200/200` tests passed across `46` test files** (`0` failures, `0` errors, `0` skipped — includes unit, security WebMvc, production datasource config, controlled expired-offer redispatch, and real PostgreSQL/Redis concurrency integration tests). See [learning-docs/12_Testing_and_Concurrency.md](learning-docs/12_Testing_and_Concurrency.md) for the historical test matrix.
+
+---
+
+## Evaluator Test Accounts
+
+No production passwords or pre-created evaluator credentials are committed to this repository. Use the supported registration and bootstrap flows:
+
+- **`CUSTOMER`, `RESTAURANT`, and `RIDER` accounts:** Self-register directly via the web UI or `POST /api/auth/register` with `role` set to `"CUSTOMER"`, `"RESTAURANT"`, or `"RIDER"`. (Self-registration as `"ADMIN"` is intentionally blocked with `403 Forbidden`.)
+- **Optional local demo restaurants:** When `TOMATO_SEED_ENABLED=true` (local dev default; `false` in `prod`), `SampleDataSeeder` creates two demo restaurant owner accounts (`abc.owner@tomato.local` and `spice.owner@tomato.local`) using `SEED_DEMO_OWNER_PASSWORD` (default local-dev placeholder in `.env.example`).
+- **`ADMIN` account:** Provisioned once via environment variables using `AdminBootstrapRunner` — temporarily set `ADMIN_BOOTSTRAP_ENABLED=true`, an unused `ADMIN_BOOTSTRAP_EMAIL`, a strong `ADMIN_BOOTSTRAP_PASSWORD` (`>= 8` characters), and optional `ADMIN_BOOTSTRAP_FULL_NAME`; start the backend once; then set `ADMIN_BOOTSTRAP_ENABLED=false` and clear `ADMIN_BOOTSTRAP_PASSWORD`. Existing non-`ADMIN` accounts are never promoted or overwritten.
 
 ---
 
@@ -299,6 +315,13 @@ docker compose up -d postgres redis --wait
 - **Delay thresholds:** `10` minutes (`PLACED`) and `20` minutes (`ACCEPTED`) are constants in `SupportService`.
 - **Single-node local setup:** Production multi-instance deployments should use managed PostgreSQL/Redis, external secrets management, TLS termination, and `SPRING_PROFILES_ACTIVE=prod`.
 - **Possible future additions:** OpenAPI/Swagger UI, Postman collection, CI pipeline (`.github/workflows/`), and a semantic/LLM-assisted intent layer with live provider evaluation.
+
+---
+
+## AI Usage Log
+
+- **Development assistance:** I used **ChatGPT** and **Antigravity** to understand code, investigate bugs, and review solutions. All changes were personally verified through code inspection, automated tests, and deployment logs.
+- **In-app AI feature (M7):** `POST /api/support/ask` uses the deterministic `grounded-fallback` responder by default (`AI_PROVIDER_TYPE=none`) and answers strictly from verified backend order facts; optional external LLM integration (`OpenAiCompatibleLlmClient`) is not configured by default.
 
 ---
 

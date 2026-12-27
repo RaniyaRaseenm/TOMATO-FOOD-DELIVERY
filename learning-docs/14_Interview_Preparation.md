@@ -11,7 +11,7 @@ This guide helps you explain **TOMATO** clearly and confidently in a technical i
 > "I built **Tomato**, a real-time food delivery backend modeled after Swiggy and Zomato, using **Java 21, Spring Boot 3, PostgreSQL, Redis, Redis Streams, SSE, Spring Security + JWT, JUnit 5/Mockito, and Docker**.
 >
 > The interesting part isn't basic CRUD — it's handling **concurrency, real-time tracking, and transaction safety** at a target scale of **50,000 orders per day in one city**:
-> - Riders ping GPS every 5 seconds into **Redis GEO** (with a 60-second heartbeat to mark silent riders offline).
+> - Riders ping GPS (opt-in every 20 seconds in the current frontend; 5s target-scale assumption) into **Redis GEO** (with a 60-second heartbeat to mark silent riders offline).
 > - When a restaurant marks an order `READY`, it publishes asynchronously to **Redis Streams** so the HTTP call doesn't block.
 > - A background **Dispatch Worker** finds the nearest available rider, sends a 30-second offer, and moves to the next rider on reject or timeout.
 > - To prevent **two riders from accepting the same order simultaneously**, I use PostgreSQL transactions, row locking, conditional SQL updates, and a partial unique index — plus an atomic capacity check so riders never exceed carrying capacity.
@@ -24,7 +24,7 @@ This guide helps you explain **TOMATO** clearly and confidently in a technical i
 ## 2. Frequently Asked Questions & Simple Interview-Ready Answers
 
 ### Q1: Why did you use BOTH PostgreSQL and Redis?
-**Simple answer:** Each one solves a different problem. **PostgreSQL** lives on disk and guarantees ACID transactions, locks, and permanent history — perfect for orders, payments, and preventing double-assignment. **Redis** lives in RAM and is ultra-fast — perfect for 5-second rider GPS updates (`GEO`), 60-second heartbeats (`TTL`), async queues (`Streams`), and live tracking fan-out (`Pub/Sub`). Writing every 5-second GPS ping straight to PostgreSQL would generate millions of noisy rows per day.
+**Simple answer:** Each one solves a different problem. **PostgreSQL** lives on disk and guarantees ACID transactions, locks, and permanent history — perfect for orders, payments, and preventing double-assignment. **Redis** lives in RAM and is ultra-fast — perfect for frequent rider GPS updates (`GEO`, opt-in every 20s in the current frontend), 60-second heartbeats (`TTL`), async queues (`Streams`), and live tracking fan-out (`Pub/Sub`). Writing every GPS ping straight to PostgreSQL would generate millions of noisy rows per day at scale.
 
 ### Q2: What happens if two riders tap "Accept" on the same order at the exact same millisecond?
 **Simple answer:** If you just checked `if (order.getRider() == null)` in Java, both threads could pass the check and overwrite each other (**race condition**). And Java `synchronized` wouldn't help across multiple server instances. So I solve it inside **PostgreSQL**: inside one transaction, I lock the rows (`SELECT ... FOR UPDATE`), run **conditional updates** (`WHERE status = 'PENDING' AND expires_at > NOW()` on the offer, `WHERE status = 'READY' AND assigned_rider_id IS NULL` on the order, and `WHERE active_order_count < max_capacity` on the rider), and back it up with a **partial unique index** allowing at most one `ACCEPTED` offer per order. Exactly one rider succeeds (`200 OK`) and the other gets `409 Conflict`.
@@ -33,7 +33,7 @@ This guide helps you explain **TOMATO** clearly and confidently in a technical i
 **Simple answer:** Inside the same atomic accept transaction, I increment `active_order_count` **only if** `active_order_count < max_capacity`, backed by a PostgreSQL `CHECK (active_order_count <= max_capacity)` constraint. When the order is `DELIVERED` (or cancelled after assignment), the count decrements safely.
 
 ### Q4: How do you detect riders who stopped sending GPS pings for 60 seconds?
-**Simple answer:** Redis GEO is a Sorted Set internally and doesn't support per-member TTLs. So on every 5-second ping I update: (1) `riders:geo` for radius search, (2) a `rider:heartbeat:{id}` key with a 60-second TTL, and (3) a `riders:last_ping` Sorted Set scored by epoch timestamp. A scheduled job queries `ZRANGEBYSCORE` for timestamps older than 60 seconds, removes those riders from `riders:geo`, and marks them `OFFLINE` in PostgreSQL.
+**Simple answer:** Redis GEO is a Sorted Set internally and doesn't support per-member TTLs. So on every GPS ping (opt-in every 20s in the current frontend) I update: (1) `riders:geo` for radius search, (2) a `rider:heartbeat:{id}` key with a 60-second TTL, and (3) a `riders:last_ping` Sorted Set scored by epoch timestamp. A scheduled job queries `ZRANGEBYSCORE` for timestamps older than 60 seconds, removes those riders from `riders:geo`, and marks them `OFFLINE` in PostgreSQL.
 
 ### Q5: Why use Redis Streams instead of just calling dispatch directly when the restaurant marks `READY`?
 **Simple answer:** Dispatch involves searching riders, creating offers, waiting 30 seconds, and retrying. Doing that synchronously inside the restaurant's HTTP call would freeze their tablet and waste threads. Redis Streams decouple the event: the restaurant gets `200 OK` immediately, while a background worker group processes and acknowledges (`XACK`) dispatch jobs safely.

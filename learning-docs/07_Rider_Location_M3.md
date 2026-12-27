@@ -7,7 +7,7 @@
 
 ## 1. Purpose
 
-Track every active delivery rider's GPS coordinates in near real time (every **5 seconds**), find the **nearest available rider** quickly for dispatch (M4), and automatically mark riders **offline** if they stop sending pings for **60 seconds**.
+Track every active delivery rider's GPS coordinates in near real time (illustrative 5-second target; the current frontend sends **opt-in Auto GPS pings every 20 seconds**), find the **nearest available rider** quickly for dispatch (M4), and automatically mark riders **offline** if they stop sending pings for **60 seconds**.
 
 Real-world analogy: An air traffic control radar screen. Planes ping every few seconds. If a plane's signal disappears for 60 seconds, the tower drops it from the "available nearby" radar so it isn't assigned a landing runway.
 
@@ -15,7 +15,7 @@ Real-world analogy: An air traffic control radar screen. Planes ping every few s
 
 ## 2. Requirements from the PDF (p. 5)
 
-- Riders send location pings **every 5 seconds**.
+- Riders send location pings periodically (opt-in **every 20 seconds** in the current frontend; backend accepts any interval).
 - Store latitude and longitude.
 - Find the nearest available rider.
 - Detect riders who have stopped sending location updates.
@@ -162,7 +162,7 @@ Response (`200 OK`):
 ## 9. How the Implementation Works Step by Step
 
 1. A `RIDER` registers (`POST /api/auth/register`), which auto-creates a `riders` row (`OFFLINE`, capacity `2`).
-2. The rider pings `POST /api/riders/location` every 5 seconds. Identity comes from JWT (`SecurityUtils.getCurrentUser().getUserId()`).
+2. The rider pings `POST /api/riders/location` (opt-in every 20 seconds in the current frontend). Identity comes from JWT (`SecurityUtils.getCurrentUser().getUserId()`).
 3. `RiderService` rejects `NaN`, `Infinity`, `-Infinity`, and out-of-range coordinates with `400 Bad Request`.
 4. PostgreSQL is updated and flushed first (`saveAndFlush`), then Redis GEO + ZSET + 60s heartbeat are updated. If Redis fails, `ServiceUnavailableException` (`503`) rolls back the DB transaction.
 5. `ADMIN` (and M4 dispatch internally) queries `GET /api/riders/nearby`. Over-fetching ensures closer `BUSY` or expired-heartbeat riders never starve available riders.
