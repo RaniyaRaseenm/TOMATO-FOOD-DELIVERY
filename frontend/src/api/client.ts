@@ -112,7 +112,9 @@ export async function apiRequestWithMeta<T>(
       timestamp: new Date().toISOString(),
       status: 0,
       error: 'Network Error',
-      message: 'Cannot reach the TOMATO server. Make sure the backend is running on port 8081.',
+      message: API_BASE_URL
+        ? 'Cannot reach the TOMATO server. If running on free hosting, the backend may be waking up (please wait ~1 minute and try again) or check CORS/network connectivity.'
+        : 'Cannot reach the TOMATO server. Make sure the backend is running on port 8081.',
       path,
       fieldErrors: {},
     });
