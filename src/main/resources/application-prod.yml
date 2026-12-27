@@ -6,6 +6,22 @@
 # ==============================================================================
 
 spring:
+  datasource:
+    hikari:
+      # Bounded pool & timeout settings for serverless PostgreSQL (Neon) cold starts
+      # and constrained container resources (prevents indefinite hangs at HikariPool-1 - Starting...).
+      minimum-idle: 0
+      maximum-pool-size: 5
+      connection-timeout: 30000
+      validation-timeout: 5000
+      initialization-fail-timeout: 45000
+      idle-timeout: 120000
+      max-lifetime: 300000
+      data-source-properties:
+        connectTimeout: 15
+        loginTimeout: 20
+        socketTimeout: 30
+        tcpKeepAlive: true
   jpa:
     properties:
       hibernate:
